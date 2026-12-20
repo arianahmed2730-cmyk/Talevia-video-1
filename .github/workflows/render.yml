@@ -1,0 +1,66 @@
+name: Render Haskell video
+
+# GitHub -> Actions -> "Render Haskell video" -> Run workflow
+# Repo-তে শুধু আপনার haskell-video-project.zip আপলোড থাকলেই হবে (ভয়েস, SFX, ছবি সব ZIP-এর ভেতরে আছে)।
+
+on:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: 'টেস্টের জন্য ফ্রেম রেঞ্জ (যেমন 0-600)। পুরো ভিডিওর জন্য ফাঁকা রাখুন।'
+        required: false
+        default: ''
+
+jobs:
+  render:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n1 || true)
+          if [ -z "$ZIP" ]; then echo "::error::Repo-র root-এ কোনো .zip ফাইল নেই। haskell-video-project.zip আপলোড করুন।"; exit 1; fi
+          echo "Using $ZIP"
+          rm -rf work && mkdir work
+          unzip -q "$ZIP" -d work
+          PKG=$(find work -name package.json -not -path '*/node_modules/*' | head -n1)
+          if [ -z "$PKG" ]; then echo "::error::ZIP-এর ভেতরে package.json পাওয়া যায়নি"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$PKG")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install system libraries for Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libasound2 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libgbm-dev libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2 ffmpeg
+
+      - name: Install npm packages
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npm install --no-audit --no-fund
+
+      - name: Check real satellite tile servers (NASA GIBS + Esri)
+        run: |
+          curl -sSf -o /dev/null -w "NASA GIBS: %{http_code}\n" "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/4/5/5.jpeg"
+          curl -sSf -o /dev/null -w "Esri imagery: %{http_code}\n" "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/18/92290/77790"
+
+      - name: Render video (1080x1920, 60fps)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          mkdir -p out
+          if [ -n "${{ github.event.inputs.frames }}" ]; then
+            npx remotion render src/index.ts Haskell out/haskell-library.mp4 --frames=${{ github.event.inputs.frames }} --concurrency=2 --timeout=120000
+          else
+            npx remotion render src/index.ts Haskell out/haskell-library.mp4 --concurrency=2 --timeout=120000
+          fi
+
+      - name: Upload MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: haskell-library-video
+          path: ${{ env.PROJECT_DIR }}/out/haskell-library.mp4
+          retention-days: 14
